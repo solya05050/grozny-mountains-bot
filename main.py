@@ -100,7 +100,12 @@ class Controls(d.ui.View):
                 for r in u.roles
             ):
                 return "Нет доступа."
-            owner = g.get_member(uid) or d.utils.get(ch.overwrites, id=uid)
+            owner = u if uid == u.id else g.get_member(uid)
+            if owner is None:
+                try:
+                    owner = await g.fetch_member(uid)
+                except d.NotFound:
+                    pass
             if owner:
                 await ch.set_permissions(owner, overwrite=None)
             await ch.edit(name=f"закрыт-{ch.id}", topic=f"gm-closed-{uid}")
@@ -152,16 +157,29 @@ async def sync_badges(g, roles):
         if not role.hoist or role.colour.value != color:
             role = await role.edit(hoist=True, colour=d.Colour(color),reason="Grozny Mountains • оформление")
         badges[name] = role
-    # Keep unrelated roles in their current slots.
-    current = await g.fetch_roles()
-    group = [r for r in current if r in badges.values()]
-    slots = sorted((r.position for r in group),reverse=True)
-    positions = dict(zip(badges.values(),slots))
-    if any(r.position != positions[r] for r in group):
-        current = await g.edit_role_positions(positions=positions,reason="Grozny Mountains • порядок групп")
+    # Discord can give several newly created roles the same numeric position.
+    # Use the actual sorted hierarchy and settle one role at a time from the top.
+    current = sorted(await g.fetch_roles())
+    slots = [idx for idx,r in enumerate(current) if r in badges.values()]
+    desired = current.copy()
+    for idx,role in zip(reversed(slots), badges.values()):
+        desired[idx] = role
+    for _ in range(2):
+        if not slots:
+            break
+        for idx in range(max(slots),min(slots)-1,-1):
+            target = desired[idx]
+            if current[idx] == target or target.managed or target >= g.me.top_role:
+                continue
+            result = await g.edit_role_positions(positions={target:idx},reason="Grozny Mountains • порядок групп")
+            current = sorted(result)
+        current = sorted(await g.fetch_roles())
+        if [r for r in current if r in badges.values()] == list(reversed(badges.values())):
+            break
     ordered = sorted((r for r in current if r in badges.values()),reverse=True)
     verified = [r.name for r in ordered if r.hoist and r.colour.value==DISPLAY[r.name]]
     print("GM display verified",len(verified),"order",verified==list(DISPLAY),flush=True)
+    print("GM layout",','.join(f"{list(DISPLAY).index(r.name)}@{r.position}" for r in ordered),flush=True)
     owner = g.owner or await g.fetch_member(g.owner_id)
     await assign_badge(owner)
     for member in g.members:

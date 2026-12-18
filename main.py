@@ -335,13 +335,28 @@ audit = sqlite3.connect(os.getenv("DB_PATH", "mountains.sqlite"))
 audit.execute("CREATE TABLE IF NOT EXISTS actions (id TEXT PRIMARY KEY, ts INTEGER, actor TEXT, action TEXT, payload TEXT, status TEXT)")
 last_action = {}
 
+async def check_cloud():
+    key=os.getenv("ROBLOX_MESSAGING_KEY","").strip()
+    if not key:
+        print("GM messaging missing",flush=True)
+        return
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+            async with session.post(f"https://apis.roblox.com/cloud/v2/universes/{UNIVERSE}:publishMessage",
+                    headers={"x-api-key":key},allow_redirects=False,
+                    json={"topic":"GroznyHealthV1","message":"ping"}) as response:
+                print("GM messaging HTTP",response.status,flush=True)
+    except (aiohttp.ClientError,asyncio.TimeoutError,ValueError):
+        print("GM messaging check unavailable",flush=True)
+
 def authorized(i):
     return i.guild_id == GUILD and i.guild is not None and i.user.id == i.guild.owner_id and not i.user.bot
 
 async def execute(i, action, fields):
     if not authorized(i):
         return await i.response.send_message("Доступ только у владельца Grozny Mountains.",ephemeral=True)
-    await i.response.defer(ephemeral=True,thinking=True)
+    if not i.response.is_done():
+        await i.response.defer(ephemeral=True,thinking=True)
     now = int(time.time())
     wait = 120 if action=="shutdown" else 3
     if now-last_action.get(action,0)<wait:
@@ -399,8 +414,8 @@ class Approval(d.ui.View):
             return await i.response.send_message("Запрос недоступен.",ephemeral=True)
         self.done=True
         self.stop()
+        await i.response.edit_message(content="Запрос подтверждён.",view=None)
         await execute(i,self.action,self.fields)
-        await i.message.edit(content="Запрос закрыт.",view=None)
 
     @d.ui.button(label="Отмена",style=d.ButtonStyle.secondary)
     async def cancel(self,i:d.Interaction,button:d.ui.Button):
@@ -502,6 +517,7 @@ async def main():
             print("GM commands synced",len(synced),flush=True)
         except Exception:
             logging.exception("GM command sync failed")
+        await check_cloud()
         await client.connect()
 
 

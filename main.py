@@ -16,7 +16,17 @@ LAYOUT = {
     "Text": ["🎉┃розыгрыш", "💬┃чат", "🎥┃медиа", "💸┃трейд", "🤖┃команды", "Ожидание"],
     "Приватные войсы": ["управление", "Создать войс [+]"]
 }
-ROLES = {"Администратор": 0xDE565B, "Модератор": 0x528AFF, "Медиа": 0xBB80FA}
+DISPLAY = {
+    "Владелец": 0x0E0404,
+    "Комьюнити Менеджер": 0x1E1692,
+    "Разработчик": 0xAD1457,
+    "Модератор": 0x04EC61,
+    "FAME": 0x369876,
+    "Игрок": 0x7B76B1,
+}
+ROLES = {**DISPLAY, "Администратор": 0xDE565B, "Медиа": 0xBB80FA}
+badges = {}
+assigned = set()
 rooms = {}
 lock = asyncio.Lock()
 db = sqlite3.connect(os.getenv("DB_PATH", "mountains.sqlite"))
@@ -113,15 +123,74 @@ async def panel(channel, mode, title, body):
     await channel.send(embed=embed(title,body), view=Controls(mode))
 
 
+async def assign_badge(member):
+    if not isinstance(member,d.Member) or member.guild.id != GUILD or member.bot:
+        return
+    name = "Владелец" if member.id == member.guild.owner_id else "Игрок"
+    role = badges.get(name)
+    if not role or member.id in assigned:
+        return
+    if role.permissions.value or role.managed:
+        logging.warning("Badge skipped: non-cosmetic role %s", name)
+        return
+    try:
+        if role not in member.roles:
+            await member.add_roles(role, reason="Grozny Mountains • группа участника")
+        assigned.add(member.id)
+    except d.HTTPException as exc:
+        logging.warning("GM badge failed %s code=%s",name,exc.code)
+
+
+async def sync_badges(g, roles):
+    assigned.clear()
+    badges.clear()
+    for name,color in DISPLAY.items():
+        role = roles[name]
+        if role.managed or role >= g.me.top_role:
+            logging.warning("GM role above bot: %s",name)
+            continue
+        if not role.hoist or role.colour.value != color:
+            role = await role.edit(hoist=True, colour=d.Colour(color),reason="Grozny Mountains • оформление")
+        badges[name] = role
+    # Keep unrelated roles in their current slots.
+    current = await g.fetch_roles()
+    group = [r for r in current if r in badges.values()]
+    slots = sorted((r.position for r in group),reverse=True)
+    positions = dict(zip(badges.values(),slots))
+    if any(r.position != positions[r] for r in group):
+        current = await g.edit_role_positions(positions=positions,reason="Grozny Mountains • порядок групп")
+    ordered = sorted((r for r in current if r in badges.values()),reverse=True)
+    verified = [r.name for r in ordered if r.hoist and r.colour.value==DISPLAY[r.name]]
+    print("GM display verified",len(verified),"order",verified==list(DISPLAY),flush=True)
+    owner = g.owner or await g.fetch_member(g.owner_id)
+    await assign_badge(owner)
+    for member in g.members:
+        await assign_badge(member)
+    if len(assigned)+sum(m.bot for m in g.members) < (g.member_count or 0):
+        try:
+            async for member in g.fetch_members(limit=None):
+                await assign_badge(member)
+        except (d.ClientException,d.HTTPException):
+            logging.warning("GM member list unavailable. Enable Server Members Intent and WELCOME=1")
+    print("GM owner",g.owner_id in assigned,"players",len(assigned-{g.owner_id}),
+          "members",g.member_count,"cachedBots",sum(m.bot for m in g.members),flush=True)
+
+
 async def setup(g):
     community = "COMMUNITY" in g.features
     staff = {}
+    roles = {}
     for name,color in ROLES.items():
         role = d.utils.get(g.roles, name=name)
         if not role:
             role = await g.create_role(name=name, colour=d.Colour(color), permissions=d.Permissions.none())
-        if name != "Медиа":
+        roles[name] = role
+        if name in ("Администратор","Модератор"):
             staff[role] = d.PermissionOverwrite(send_messages=True, manage_messages=True)
+    try:
+        await sync_badges(g,roles)
+    except d.HTTPException:
+        logging.exception("GM role setup failed")
     for section, names in LAYOUT.items():
         cat = None
         if section:
@@ -185,6 +254,7 @@ async def on_guild_join(g):
 async def on_voice_state_update(member,before,after):
     if member.guild.id != GUILD or member.bot or before.channel==after.channel:
         return
+    await assign_badge(member)
     lobby = rooms.get("Создать войс [+]")
     if not lobby:
         return
@@ -210,12 +280,15 @@ async def on_voice_state_update(member,before,after):
 
 @client.event
 async def on_member_join(member):
+    await assign_badge(member)
     if member.guild.id==GUILD and not member.bot and "👋┃кто-зашел" in rooms:
         await rooms["👋┃кто-зашел"].send(embed=embed("Добро пожаловать в Grozny Mountains!",member.mention))
 
 
 @client.event
 async def on_message(m):
+    if m.guild and m.guild.id==GUILD:
+        await assign_badge(m.author)
     if (m.guild and m.guild.id==GUILD and not intents.members and m.type==d.MessageType.new_member
             and "👋┃кто-зашел" in rooms and m.channel!=rooms["👋┃кто-зашел"]):
         await rooms["👋┃кто-зашел"].send(embed=embed("Добро пожаловать в Grozny Mountains!",m.author.mention))
@@ -234,10 +307,21 @@ async def on_message(m):
 
 
 async def main():
+    global client
+    token = os.environ["DISCORD_BOT_TOKEN"]
+    if "WELCOME" not in os.environ:
+        async with d.Client(intents=d.Intents.none()) as probe:
+            await probe.login(token)
+            flags = probe.application.flags
+            intents.members = flags.gateway_guild_members or flags.gateway_guild_members_limited
+        if intents.members:
+            client = d.Client(intents=intents,allowed_mentions=d.AllowedMentions.none())
+            for event in (on_ready,on_guild_join,on_voice_state_update,on_member_join,on_message):
+                client.event(event)
     async with client:
         for mode in ("ticket","voice","close"):
             client.add_view(Controls(mode))
-        await client.start(os.environ["DISCORD_BOT_TOKEN"])
+        await client.start(token)
 
 
 if __name__=="__main__":

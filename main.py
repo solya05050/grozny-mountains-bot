@@ -160,22 +160,16 @@ async def sync_badges(g, roles):
     # Discord can give several newly created roles the same numeric position.
     # Use the actual sorted hierarchy and settle one role at a time from the top.
     current = sorted(await g.fetch_roles())
-    slots = [idx for idx,r in enumerate(current) if r in badges.values()]
-    desired = current.copy()
-    for idx,role in zip(reversed(slots), badges.values()):
-        desired[idx] = role
-    for _ in range(2):
-        if not slots:
-            break
-        for idx in range(max(slots),min(slots)-1,-1):
-            target = desired[idx]
-            if current[idx] == target or target.managed or target >= g.me.top_role:
-                continue
-            result = await g.edit_role_positions(positions={target:idx},reason="Grozny Mountains • порядок групп")
-            current = sorted(result)
+    print("GM top",g.me.top_role.position,"slots",[r.position for r in current if r in badges.values()],flush=True)
+    if [r for r in reversed(current) if r in badges.values()] != list(badges.values()):
+        # Move only display roles down. Never request a position near the bot's own rank.
+        for target in badges.values():
+            try:
+                await g.edit_role_positions(positions={target:1},reason="Grozny Mountains • порядок групп")
+            except d.HTTPException as exc:
+                print("GM reorder failed",target.name,exc.code,flush=True)
+                break
         current = sorted(await g.fetch_roles())
-        if [r for r in current if r in badges.values()] == list(reversed(badges.values())):
-            break
     ordered = sorted((r for r in current if r in badges.values()),reverse=True)
     verified = [r.name for r in ordered if r.hoist and r.colour.value==DISPLAY[r.name]]
     print("GM display verified",len(verified),"order",verified==list(DISPLAY),flush=True)

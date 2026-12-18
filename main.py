@@ -318,6 +318,164 @@ async def on_message(m):
         await rooms["🏅┃повышения-уровня"].send(embed=embed("Новый уровень",f"{m.author.mention} • Уровень {score//20}"))
 
 
+# Owner-only Discord commands for the Grozny experience.
+import aiohttp
+import json
+import re
+from discord import app_commands as ac
+
+UNIVERSE = 7066389515
+PLACE = 94850792501867
+CARS = [" Audi RS5","2000 Mercedes-Benz S600","2012 Opel astra OPC","2014 Nissan Sentra","2016 BMW M6 F12","2016 BMW M6 F13 HAMMAN","2018 Bugatti Chiron","2018 Rolls Royce Phantom","2018 Toyota Crown","2020 Brabus 900","2021 BMW M5 ASCO","2021 Dodge RAM TRX","2022 Mercedes Brabus P900 limited","2023 Kia Carnival","2024 Rolls Royce Culinan","Alfa Romeo Z","Audi A4 '98","Audi A6 '15","Audi A8 L","Audi Q7 '12","Audi RS 6 '08","Audi RS 6 '24","Audi RS4 '12","Audi RSQ8 '22","Audi Rs6 Z","Audi S3 '98","Audi S8 '16","BMW 7-series V12","BMW M340i","BMW M5 E39","BMW M5 E60 '05","BMW M5 E61 '05","BMW M5 F10 '15","BMW M5 F90","BMW M5 F90 '18","BMW M6 E63 '06","BMW M6 F13 '16","BMW X3M '22","BMW X5M F85 '15","Bmw M4 Z","Buggati Mistral","Cadillac DTS 2008","Ferrari Berlinetta","Ford C Max '08","Ford C Max beater '08","Ford F-450 SUPER DUTY","Ford Mondeo '02","Ford Mondeo sadgest","Honda Accord '10","Hyundai Sonata '15","Hyundai Tucson '23","Jeep SRT8","Jeep Wrangler","Kia Cerato '24","Kia Rio '15","Kia sorento","LS600","Lada Granta '13","Lada Priora '18","Lada Priora Black Edition '18","Lada Vesta NG '24","Lamborghini Huracan","Lamborgini Gallardo Hamman","Lexus IS F '14","Maserati Levanta","McLaren 765LT","Megane RS '24","Mercedes G63","Mercedes ML63 AMG '08","Mercedes-Benz CLS63 '14","Mercedes-Benz E63 '14","Mercedes-Benz G-Class '10","Mercedes-Benz GL63 '12","Mersedes-Benz CLS63 '17","Mersedes-Benz E320 4 Matic '99","Mitsubishi Lancer X '12","Nissan Almera '15","Nissan Qashqai '07","Nissan Teana '10","Nissan Tiida '04","Opel Astra J '12","Opel Omega B","Porsche 911","Porshe Caynne Trubo S '10","Porshe panamera '10","Renault Lattitude '10","Renault Logan '08","Renault Logan '16","Renault fluence '09","Saab","Scania R 730","Skoda Octavia '18","Skoda Octavia VRS '18","Skoda Rapid '14","Skoda octavia scout '12","Toyota Camry '07","Toyota Camry '16","Toyota Chaser","Toyota Chaser '00","Toyota Land Cruiser 200 '10","UAZ Patriot '20","VAZ 2105 '90","VAZ 2109 '90","VAZ 21099 '04","Volkswagen Polo '18","Volkswagen Touareg '15","Vw Tiguan R Line '22"]
+ANNOUNCEMENTS = ["Обновление через 5 минут", "Перезапуск через минуту",
+                 "Обновление установлено", "Мероприятие в центре города", "Технические работы завершены"]
+CAUSES = ["Нарушение правил", "Оскорбления", "Спам", "Помехи игрокам", "Использование читов"]
+PERIODS = {"5 минут":300,"15 минут":900,"1 час":3600,"1 день":86400,"7 дней":604800,"Навсегда":-1}
+audit = sqlite3.connect(os.getenv("DB_PATH", "mountains.sqlite"))
+audit.execute("CREATE TABLE IF NOT EXISTS actions (id TEXT PRIMARY KEY, ts INTEGER, actor TEXT, action TEXT, payload TEXT, status TEXT)")
+last_action = {}
+
+def authorized(i):
+    return i.guild_id == GUILD and i.guild is not None and i.user.id == i.guild.owner_id and not i.user.bot
+
+async def execute(i, action, fields):
+    if not authorized(i):
+        return await i.response.send_message("Доступ только у владельца Grozny Mountains.",ephemeral=True)
+    await i.response.defer(ephemeral=True,thinking=True)
+    now = int(time.time())
+    wait = 120 if action=="shutdown" else 3
+    if now-last_action.get(action,0)<wait:
+        return await i.followup.send("Подождите перед повторной командой.",ephemeral=True)
+    rid = str(i.id)
+    data = dict(id=rid,at=now,by=str(i.user.id),guild=str(GUILD),action=action,**fields)
+    raw = json.dumps(data,ensure_ascii=False,separators=(",",":"))
+    with audit:
+        if not audit.execute("INSERT OR IGNORE INTO actions VALUES(?,?,?,?,?,?)",
+                (rid,now,str(i.user.id),action,raw,"pending")).rowcount:
+            return await i.followup.send("Запрос уже зарегистрирован.",ephemeral=True)
+    last_action[action]=now
+    result = "Ответ не получен. Перед повтором проверьте игру."
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
+            if action=="online":
+                async with session.get("https://games.roblox.com/v1/games",params={"universeIds":str(UNIVERSE)}) as res:
+                    if res.status==200:
+                        entry=next(x for x in (await res.json())["data"] if x["id"]==UNIVERSE)
+                        result=f"Сейчас в игре — **{entry['playing']}**"
+                    else:
+                        result=f"Статистика недоступна (HTTP {res.status})."
+            else:
+                restart=action=="shutdown"
+                env="ROBLOX_RESTART_KEY" if restart else "ROBLOX_MESSAGING_KEY"
+                key=os.getenv(env,"").strip()
+                if not key:
+                    result=f"В БотХосте не настроен {env}. Запрос не отправлен."
+                    last_action.pop(action,None)
+                else:
+                    method="restartServers" if restart else "publishMessage"
+                    body={"placeIds":[PLACE],"closeAllVersions":True} if restart else {"topic":"GroznyAdminV1","message":raw}
+                    async with session.post(f"https://apis.roblox.com/cloud/v2/universes/{UNIVERSE}:{method}",
+                            headers={"x-api-key":key},json=body,allow_redirects=False) as res:
+                        if 200<=res.status<300:
+                            result="Roblox принял запрос перезапуска." if restart else "Отправлено в Roblox. Доставка и выполнение не подтверждены."
+                        else:
+                            result=f"Roblox отклонил запрос (HTTP {res.status}). Проверьте права ключа."
+    except (aiohttp.ClientError,asyncio.TimeoutError,ValueError,KeyError,StopIteration):
+        pass
+    with audit:
+        audit.execute("UPDATE actions SET status=? WHERE id=?",(result,rid))
+    logging.info("GM admin actor=%s request=%s action=%s target=%s result=%s",i.user.id,rid,action,fields.get("user","-"),result)
+    await i.followup.send(result+"\nЗапрос "+rid,ephemeral=True)
+
+
+class Approval(d.ui.View):
+    def __init__(self, action, fields):
+        super().__init__(timeout=45)
+        self.action,self.fields,self.done=action,fields,False
+
+    @d.ui.button(label="Подтвердить",style=d.ButtonStyle.danger)
+    async def confirm(self,i:d.Interaction,button:d.ui.Button):
+        if self.done or not authorized(i):
+            return await i.response.send_message("Запрос недоступен.",ephemeral=True)
+        self.done=True
+        self.stop()
+        await execute(i,self.action,self.fields)
+        await i.message.edit(content="Запрос закрыт.",view=None)
+
+    @d.ui.button(label="Отмена",style=d.ButtonStyle.secondary)
+    async def cancel(self,i:d.Interaction,button:d.ui.Button):
+        self.done=True
+        self.stop()
+        await i.response.edit_message(content="Отменено.",view=None)
+
+
+async def request_action(i,action,summary,**fields):
+    if not authorized(i):
+        return await i.response.send_message("Доступ только владельцу.",ephemeral=True)
+    if "user" in fields and not re.fullmatch(r"[a-zA-Z0-9_]{1,20}",fields["user"]):
+        return await i.response.send_message("Укажите логин Roblox без @ и пробелов.",ephemeral=True)
+    if action=="car" and fields["value"] not in CARS:
+        return await i.response.send_message("Выберите авто из подсказок.",ephemeral=True)
+    name=fields.get("user")
+    line=f"Игрок онлайн • `{name}`\n" if name else ""
+    await i.response.send_message(f"**Grozny Mountains  /  {action}**\n{line}{summary}\nПодтверждение действует 45 секунд.",
+                                  view=Approval(action,fields),ephemeral=True)
+
+
+def admin_commands(bot):
+    tree=ac.CommandTree(bot)
+    guild=d.Object(id=GUILD)
+    def command(name,description):
+        def bind(fn):
+            return tree.command(name=name,description=description,guild=guild)(ac.default_permissions(administrator=True)(fn))
+        return bind
+
+    @command("online","Узнать онлайн Grozny Mountains")
+    async def online(i:d.Interaction):
+        await execute(i,"online",{})
+
+    @command("money","Выдать рубли игроку онлайн по логину Roblox")
+    async def money(i:d.Interaction,player:str,amount:ac.Range[int,1,1000000000]):
+        await request_action(i,"money",f"Начислить {amount:,} ₽",user=player,value=amount)
+
+    @command("vip","Выдать игровой VIP игроку онлайн")
+    async def vip(i:d.Interaction,player:str):
+        await request_action(i,"vip","Активировать VIP",user=player)
+
+    @command("car","Выдать машину из гаража игры по логину Roblox")
+    async def car(i:d.Interaction,player:str,model:str):
+        await request_action(i,"car",f"Выдать {model}",user=player,value=model)
+
+    @car.autocomplete("model")
+    async def search(i:d.Interaction,current:str):
+        if not authorized(i):
+            return []
+        return [ac.Choice(name=n.strip(),value=n) for n in CARS if current.casefold() in n.casefold()][:25]
+
+    reasons=[ac.Choice(name=n,value=j) for j,n in enumerate(CAUSES,1)]
+
+    @command("kick","Отключить игрока по логину Roblox")
+    @ac.choices(reason=reasons)
+    async def kick(i:d.Interaction,player:str,reason:ac.Choice[int]):
+        await request_action(i,"kick",reason.name,user=player,cause=reason.value,duration=300)
+
+    @command("ban","Заблокировать игрока онлайн в этой игре")
+    @ac.choices(reason=reasons,period=[ac.Choice(name=n,value=v) for n,v in PERIODS.items()])
+    async def ban(i:d.Interaction,player:str,reason:ac.Choice[int],period:ac.Choice[int]):
+        await request_action(i,"ban",reason.name+" • "+period.name,user=player,cause=reason.value,duration=period.value)
+
+    @command("announce","Отправить объявление во все активные серверы")
+    @ac.choices(message=[ac.Choice(name=n,value=j) for j,n in enumerate(ANNOUNCEMENTS,1)])
+    async def announce(i:d.Interaction,message:ac.Choice[int]):
+        await request_action(i,"announce",message.name,value=message.value)
+
+    @command("shutdown","Перезапустить все серверы плейса Грозный")
+    async def shutdown(i:d.Interaction):
+        await request_action(i,"shutdown","Перезапустить ВСЕ серверы Грозного. Текущие поездки прервутся.")
+
+    return tree
+
+
 async def main():
     global client
     token = os.environ["DISCORD_BOT_TOKEN"]
@@ -333,7 +491,18 @@ async def main():
     async with client:
         for mode in ("ticket","voice","close"):
             client.add_view(Controls(mode))
-        await client.start(token)
+        tree=admin_commands(client)
+        await client.login(token)
+        try:
+            scope=d.Object(id=GUILD)
+            existing=await tree.fetch_commands(guild=scope)
+            if any(not tree.get_command(c.name,guild=scope,type=c.type) for c in existing):
+                raise RuntimeError("Other guild commands exist, skipping overwrite")
+            synced=await tree.sync(guild=scope)
+            print("GM commands synced",len(synced),flush=True)
+        except Exception:
+            logging.exception("GM command sync failed")
+        await client.connect()
 
 
 if __name__=="__main__":

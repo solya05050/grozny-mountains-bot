@@ -29,6 +29,8 @@ badges = {}
 assigned = set()
 rooms = {}
 lock = asyncio.Lock()
+welcome_ready = asyncio.Event()
+WELCOME_ROOM = "👋┃кто-зашел"
 db = sqlite3.connect(os.getenv("DB_PATH", "mountains.sqlite"))
 db.execute("CREATE TABLE IF NOT EXISTS xp (uid INTEGER PRIMARY KEY, score INTEGER, stamp INTEGER)")
 db.execute("CREATE TABLE IF NOT EXISTS voices (cid INTEGER PRIMARY KEY, uid INTEGER UNIQUE)")
@@ -249,8 +251,10 @@ async def on_ready():
         return
     async with lock:
         await setup(g)
+        welcome_ready.set()
+        print("GM welcome mode=" + ("members" if intents.members else "system"), flush=True)
         if not intents.members and g.me.guild_permissions.manage_guild and g.system_channel is None:
-            await g.edit(system_channel=rooms["👋┃кто-зашел"])
+            await g.edit(system_channel=rooms[WELCOME_ROOM])
         for cid, in db.execute("SELECT cid FROM voices").fetchall():
             await cleanup(g,cid)
     print("Grozny Mountains ready", len(rooms), flush=True)
@@ -290,21 +294,36 @@ async def on_voice_state_update(member,before,after):
             raise
 
 
+async def welcome_member(member, system_channel=None):
+    if member.bot or member.guild.id != GUILD:
+        return
+    await asyncio.wait_for(welcome_ready.wait(), timeout=120)
+    assigned.discard(member.id)
+    await assign_badge(member)
+    channel = rooms[WELCOME_ROOM]
+    if channel == system_channel:
+        return  # Discord already greeted this join in the right channel.
+    card = embed("👋 Добро пожаловать в Grozny Mountains!",
+                 f"Привет, {member.mention}! Рады видеть тебя в Грозном.")
+    await channel.send(embed=card)
+
+
 @client.event
 async def on_member_join(member):
-    await assign_badge(member)
-    if member.guild.id==GUILD and not member.bot and "👋┃кто-зашел" in rooms:
-        await rooms["👋┃кто-зашел"].send(embed=embed("Добро пожаловать в Grozny Mountains!",member.mention))
+    await welcome_member(member)
 
 
 @client.event
 async def on_message(m):
+    if m.guild and m.guild.id == GUILD and m.type == d.MessageType.new_member:
+        if not intents.members:
+            member = m.author
+            if not isinstance(member, d.Member):
+                member = await m.guild.fetch_member(member.id)
+            await welcome_member(member, m.channel)
+        return
     if m.guild and m.guild.id==GUILD:
         await assign_badge(m.author)
-    if (m.guild and m.guild.id==GUILD and not intents.members and m.type==d.MessageType.new_member
-            and "👋┃кто-зашел" in rooms and m.channel!=rooms["👋┃кто-зашел"]):
-        await rooms["👋┃кто-зашел"].send(embed=embed("Добро пожаловать в Grozny Mountains!",m.author.mention))
-        return
     if not m.guild or m.guild.id!=GUILD or m.author.bot or m.channel!=rooms.get("💬┃чат"):
         return
     now = int(time.time())
